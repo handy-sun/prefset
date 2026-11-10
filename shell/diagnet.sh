@@ -710,10 +710,18 @@ probe_direct_ping() {
     return 0
 }
 
+# curl reports fractional seconds; the report prints whole milliseconds.
+seconds_to_ms() {
+    LC_ALL=C awk -v seconds="$1" 'BEGIN {printf "%d", seconds * 1000}'
+}
+
 probe_https() {
     local interface_name="$1"
     local target="$2"
     local output
+    local stats
+    local error_text
+    local code local_ip connect_seconds tls_seconds
     local max_time=$((TIMEOUT + 3))
 
     if output="$(curl \
@@ -725,19 +733,23 @@ probe_https() {
         --output /dev/null \
         --connect-timeout "${TIMEOUT}" \
         --max-time "${max_time}" \
-        --write-out 'HTTP %{http_code}, local %{local_ip}, connect %{time_connect}s, TLS %{time_appconnect}s' \
+        --write-out '\n%{http_code}\t%{local_ip}\t%{time_connect}\t%{time_appconnect}' \
         "https://${target}/" 2>&1)"; then
+        stats="${output##*$'\n'}"
+        IFS=$'\t' read -r code local_ip connect_seconds tls_seconds <<<"${stats}"
         if [[ "$(map_get HTTPS_RESULT_NAMES HTTPS_RESULT_VALUES "${interface_name}" || true)" != fail ]]; then
             map_set HTTPS_RESULT_NAMES HTTPS_RESULT_VALUES "${interface_name}" pass
         fi
-        record_result PASS "$(important_value "${interface_name}") HTTPS ${target}: ${output}."
-        verbose_printf '  HTTPS detail: %s\n' "${output}"
+        record_result PASS "$(important_value "${interface_name}") HTTPS ${target}: HTTP ${code}, local ${local_ip}, connect $(seconds_to_ms "${connect_seconds}")ms, TLS $(seconds_to_ms "${tls_seconds}")ms."
+        verbose_printf '  HTTPS detail: %s\n' "${stats}"
         return 0
     fi
 
     map_set HTTPS_RESULT_NAMES HTTPS_RESULT_VALUES "${interface_name}" fail
-    output="${output//$'\n'/ }"
-    record_result FAIL "$(important_value "${interface_name}") HTTPS ${target}: ${output}"
+    error_text="${output%$'\n'*}"
+    error_text="${error_text//$'\n'/ }"
+    error_text="$(printf '%s\n' "${error_text}" | sed 's/[[:space:]]*$//')"
+    record_result FAIL "$(important_value "${interface_name}") HTTPS ${target}: ${error_text}"
     return 1
 }
 

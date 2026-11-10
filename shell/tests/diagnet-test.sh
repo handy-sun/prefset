@@ -27,6 +27,9 @@ route='default via 192.168.77.1 dev enp0s31f6 proto dhcp src 192.168.49.196 metr
 [[ "$(carrier_label 1)" == "yes" ]] || fail "carrier state 1 was not described as yes"
 [[ "$(carrier_label 0)" == "no" ]] || fail "carrier state 0 was not described as no"
 [[ "$(speed_label '')" == "unknown" ]] || fail "an empty link speed was not described as unknown"
+[[ "$(seconds_to_ms 0.021141)" == '21' ]] || fail "seconds_to_ms did not truncate fractional milliseconds"
+[[ "$(seconds_to_ms 0.000999)" == '0' ]] || fail "seconds_to_ms did not floor a sub-millisecond value"
+[[ "$(seconds_to_ms 1.999999)" == '1999' ]] || fail "seconds_to_ms rounded instead of truncating"
 
 "${SCRIPT}" --help | grep -Fq 'Read-only network path diagnostics' || fail "help output is missing its description"
 "${SCRIPT}" --help | grep -Fq 'diagnet.sh [OPTIONS]' || fail "help output uses the wrong script name"
@@ -427,7 +430,7 @@ echo "curl $*" >>"${DIAG_TEST_CALLS}"
 case "$*" in
     *'/configs') printf '{"port":0,"mode":"Rule"}'; exit 0 ;;
 esac
-printf 'HTTP 200, local 127.0.0.1, connect 0.01s, TLS 0.02s'
+printf '\n200\t127.0.0.1\t0.010000\t0.020000'
 EOF
 
 cat >"${MOCK_BIN}/pgrep" <<'EOF'
@@ -497,10 +500,10 @@ getent ahostsv4 www.baidu.com
 getent ahostsv4 www.youtube.com
 getent ahostsv4 grok.com
 getent ahostsv4 www.google.com
-curl --noproxy * --ipv4 --interface lo --silent --show-error --output /dev/null --connect-timeout 1 --max-time 4 --write-out HTTP %{http_code}, local %{local_ip}, connect %{time_connect}s, TLS %{time_appconnect}s https://www.baidu.com/
-curl --noproxy * --ipv4 --interface lo --silent --show-error --output /dev/null --connect-timeout 1 --max-time 4 --write-out HTTP %{http_code}, local %{local_ip}, connect %{time_connect}s, TLS %{time_appconnect}s https://www.youtube.com/
-curl --noproxy * --ipv4 --interface lo --silent --show-error --output /dev/null --connect-timeout 1 --max-time 4 --write-out HTTP %{http_code}, local %{local_ip}, connect %{time_connect}s, TLS %{time_appconnect}s https://grok.com/
-curl --noproxy * --ipv4 --interface lo --silent --show-error --output /dev/null --connect-timeout 1 --max-time 4 --write-out HTTP %{http_code}, local %{local_ip}, connect %{time_connect}s, TLS %{time_appconnect}s https://www.google.com/
+curl --noproxy * --ipv4 --interface lo --silent --show-error --output /dev/null --connect-timeout 1 --max-time 4 --write-out \n%{http_code}\t%{local_ip}\t%{time_connect}\t%{time_appconnect} https://www.baidu.com/
+curl --noproxy * --ipv4 --interface lo --silent --show-error --output /dev/null --connect-timeout 1 --max-time 4 --write-out \n%{http_code}\t%{local_ip}\t%{time_connect}\t%{time_appconnect} https://www.youtube.com/
+curl --noproxy * --ipv4 --interface lo --silent --show-error --output /dev/null --connect-timeout 1 --max-time 4 --write-out \n%{http_code}\t%{local_ip}\t%{time_connect}\t%{time_appconnect} https://grok.com/
+curl --noproxy * --ipv4 --interface lo --silent --show-error --output /dev/null --connect-timeout 1 --max-time 4 --write-out \n%{http_code}\t%{local_ip}\t%{time_connect}\t%{time_appconnect} https://www.google.com/
 pgrep -x sing-box
 systemctl status --no-pager --full --lines=0 sing-box.service
 systemctl show sing-box.service --property=ExecStart --value
@@ -532,6 +535,7 @@ EOF
 grep -Fq 'PASS: ICMP 223.5.5.5: 0% loss, avg 0.042 ms.' "${TEST_ROOT}/output" || fail "lossless AliDNS ping was not reported"
 grep -Fq 'WARN: ICMP 8.8.8.8: 25% loss, avg 13.302 ms.' "${TEST_ROOT}/output" || fail "lossy Google DNS ping was not reported"
 grep -Fq 'DNS www.baidu.com' "${TEST_ROOT}/output" || fail "DNS result for www.baidu.com was not printed"
+grep -Fq 'connect 10ms, TLS 20ms' "${TEST_ROOT}/output" || fail "HTTPS timings were not printed in milliseconds"
 grep -Fq 'DNS www.google.com' "${TEST_ROOT}/output" || fail "DNS result for www.google.com was not printed"
 grep -Fq 'Active: active (running)' "${TEST_ROOT}/output" || fail "sing-box status was not printed"
 grep -Fq 'Inbound: tag mixed-in | type mixed | listen :: | port 2334' "${TEST_ROOT}/output" || fail "sing-box inbound port was not printed"
@@ -623,7 +627,7 @@ EOF
 cat >"${MAC_MOCK_BIN}/curl" <<'EOF'
 #!/usr/bin/env bash
 echo "curl $*" >>"${DIAG_TEST_CALLS}"
-printf 'HTTP 200, local 192.0.2.10, connect 0.01s, TLS 0.02s'
+printf '\n200\t192.0.2.10\t0.010000\t0.020000'
 EOF
 
 cat >"${MAC_MOCK_BIN}/pgrep" <<'EOF'
@@ -642,6 +646,7 @@ grep -Fq 'en0  IPv4 192.0.2.10/24 | gateway 192.0.2.1 | carrier yes | speed 1000
 grep -Fq 'PASS: ICMP 223.5.5.5: 0.0% loss, avg 13.057 ms.' "${MAC_TEST_ROOT}/output" || fail "macOS direct ping was not diagnosed"
 grep -Fq 'DNS www.baidu.com: 192.0.2.53.' "${MAC_TEST_ROOT}/output" || fail "macOS DNS resolution was not diagnosed"
 grep -Fq 'en0 HTTPS www.baidu.com: HTTP 200' "${MAC_TEST_ROOT}/output" || fail "macOS HTTPS probing was not diagnosed"
+grep -Fq 'connect 10ms, TLS 20ms' "${MAC_TEST_ROOT}/output" || fail "macOS HTTPS timings were not printed in milliseconds"
 if grep -Eq 'missing required commands|/sys/class/net|ip -4 route|getent ahostsv4' "${MAC_TEST_ROOT}/output"; then
     fail "macOS diagnostics reported Linux-only prerequisites"
 fi
