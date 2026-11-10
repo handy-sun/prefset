@@ -14,10 +14,15 @@ DEFAULT_ROUTES=()
 TEST_SITES=(www.baidu.com www.youtube.com grok.com www.google.com)
 # AliDNS and Google public DNS, pinged with large packets before name resolution.
 DIRECT_DNS_SERVERS=(223.5.5.5 8.8.8.8)
+# AliDNS gates the overall diagnosis: proxied traffic still working does not
+# excuse a direct path that cannot reach a domestic resolver.
+REQUIRED_ICMP_TARGET="223.5.5.5"
 DIRECT_PING_COUNT=4
 DIRECT_PING_SIZE=1400
 HTTPS_RESULT_NAMES=()
 HTTPS_RESULT_VALUES=()
+ICMP_RESULT_NAMES=()
+ICMP_RESULT_VALUES=()
 INTERFACE_GATEWAY_NAMES=()
 INTERFACE_GATEWAY_VALUES=()
 INTERFACE_NETWORK_NAMES=()
@@ -304,6 +309,12 @@ map_set() {
             done
             [[ "${found}" == true ]] || { INTERFACE_NETWORK_NAMES+=("${key}"); INTERFACE_NETWORK_VALUES+=("${value}"); }
             ;;
+        ICMP_RESULT_NAMES:ICMP_RESULT_VALUES)
+            for index in "${!ICMP_RESULT_NAMES[@]}"; do
+                if [[ "${ICMP_RESULT_NAMES[index]}" == "${key}" ]]; then ICMP_RESULT_VALUES[index]="${value}"; found=true; break; fi
+            done
+            [[ "${found}" == true ]] || { ICMP_RESULT_NAMES+=("${key}"); ICMP_RESULT_VALUES+=("${value}"); }
+            ;;
         *) return 2 ;;
     esac
 }
@@ -321,6 +332,8 @@ map_get() {
             for index in "${!INTERFACE_GATEWAY_NAMES[@]}"; do [[ "${INTERFACE_GATEWAY_NAMES[index]}" == "${key}" ]] && { printf '%s\n' "${INTERFACE_GATEWAY_VALUES[index]}"; return 0; }; done ;;
         INTERFACE_NETWORK_NAMES:INTERFACE_NETWORK_VALUES)
             for index in "${!INTERFACE_NETWORK_NAMES[@]}"; do [[ "${INTERFACE_NETWORK_NAMES[index]}" == "${key}" ]] && { printf '%s\n' "${INTERFACE_NETWORK_VALUES[index]}"; return 0; }; done ;;
+        ICMP_RESULT_NAMES:ICMP_RESULT_VALUES)
+            for index in "${!ICMP_RESULT_NAMES[@]}"; do [[ "${ICMP_RESULT_NAMES[index]}" == "${key}" ]] && { printf '%s\n' "${ICMP_RESULT_VALUES[index]}"; return 0; }; done ;;
         *) return 2 ;;
     esac
     return 1
@@ -651,6 +664,7 @@ probe_direct_ping() {
     local -a ping_args=(ping -c "${DIRECT_PING_COUNT}" -s "${DIRECT_PING_SIZE}")
 
     if ! have_command ping; then
+        map_set ICMP_RESULT_NAMES ICMP_RESULT_VALUES "${target}" warn
         record_result WARN "ICMP ${target}: unavailable (ping is not installed)."
         return 0
     fi
@@ -669,6 +683,7 @@ probe_direct_ping() {
     # LC_ALL=C keeps the statistics lines parseable regardless of locale.
     if ! output="$(LC_ALL=C run_with_timeout "$((TIMEOUT + 6))" "${ping_args[@]}" 2>&1)"; then
         output="${output//$'\n'/ }"
+        map_set ICMP_RESULT_NAMES ICMP_RESULT_VALUES "${target}" fail
         record_result FAIL "ICMP ${target}: ${output:-no reply}."
         print_probe_route "${target}"
         return 1
@@ -679,14 +694,17 @@ probe_direct_ping() {
 
     if [[ -n "${loss}" && -n "${avg}" ]]; then
         if [[ "${loss}" =~ ^0+([.]0+)?%$ ]]; then
+            map_set ICMP_RESULT_NAMES ICMP_RESULT_VALUES "${target}" pass
             record_result PASS "ICMP ${target}: ${loss} loss, avg ${avg} ms."
         else
+            map_set ICMP_RESULT_NAMES ICMP_RESULT_VALUES "${target}" warn
             record_result WARN "ICMP ${target}: ${loss} loss, avg ${avg} ms."
         fi
         verbose_printf '  ICMP detail:\n%s\n' "${output}"
         return 0
     fi
 
+    map_set ICMP_RESULT_NAMES ICMP_RESULT_VALUES "${target}" warn
     record_result WARN "ICMP ${target}: completed; statistics could not be parsed."
     verbose_printf '  ICMP detail:\n%s\n' "${output}"
     return 0
@@ -1233,12 +1251,14 @@ print_summary() {
     local winner_interface=""
     local alternative
     local interface_name
+    local icmp_result
     local tested_count=0
     local passed_count=0
     local failed_count=0
 
     print_section "Diagnosis"
 
+    icmp_result="$(map_get ICMP_RESULT_NAMES ICMP_RESULT_VALUES "${REQUIRED_ICMP_TARGET}" || true)"
     winner="$(find_winning_route || true)"
     [[ -z "${winner}" ]] || winner_interface="$(route_device "${winner}")"
     if [[ -n "${winner_interface}" && "$(map_get HTTPS_RESULT_NAMES HTTPS_RESULT_VALUES "${winner_interface}" || true)" == fail ]]; then
@@ -1268,9 +1288,18 @@ print_summary() {
             ((failed_count += 1))
         fi
     done
-    if ((tested_count > 0 && tested_count == passed_count)); then
-        printf '%s: All %s tested interface path(s) work.\n' \
-            "$(status_label PASS)" "${tested_count}"
+    if [[ "${icmp_result}" == fail ]]; then
+        printf '%s: ICMP %s failed; the direct path to AliDNS is down.\n' \
+            "$(status_label FAIL)" \
+            "$(important_value "${REQUIRED_ICMP_TARGET}")"
+        return 0
+    fi
+
+    # One interface whose four sites all answered is enough to call the host
+    # online; the failures stay visible on their own lines above.
+    if ((passed_count > 0)); then
+        printf '%s: %s of %s tested interface path(s) work.\n' \
+            "$(status_label PASS)" "${passed_count}" "${tested_count}"
         verbose_printf 'Automatic interface selection still follows the lowest route metric.\n'
         return 0
     fi

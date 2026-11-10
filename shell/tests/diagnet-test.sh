@@ -86,6 +86,30 @@ map_set HTTPS_RESULT_NAMES HTTPS_RESULT_VALUES eth0 fail
 summary="$(print_summary)"
 grep -Fq 'FAIL:' <<<"${summary}" || fail "failed HTTPS path is not diagnosed as FAIL"
 
+# One fully working interface carries the diagnosis when another is dead.
+INTERFACES=(eth0 wlan0)
+map_set HTTPS_RESULT_NAMES HTTPS_RESULT_VALUES eth0 pass
+map_set HTTPS_RESULT_NAMES HTTPS_RESULT_VALUES wlan0 fail
+summary="$(print_summary)"
+grep -Fq 'PASS: 1 of 2 tested interface path(s) work.' <<<"${summary}" ||
+    fail "a working interface did not carry the diagnosis"
+INTERFACES=(eth0)
+
+# A failed AliDNS ping fails the diagnosis on its own; Google DNS does not gate.
+ICMP_RESULT_NAMES=()
+ICMP_RESULT_VALUES=()
+map_set HTTPS_RESULT_NAMES HTTPS_RESULT_VALUES eth0 pass
+map_set ICMP_RESULT_NAMES ICMP_RESULT_VALUES 8.8.8.8 fail
+summary="$(print_summary)"
+grep -Fq 'PASS:' <<<"${summary}" || fail "a failed Google DNS ping gated the diagnosis"
+map_set ICMP_RESULT_NAMES ICMP_RESULT_VALUES 223.5.5.5 fail
+summary="$(print_summary)"
+grep -Fq 'FAIL: ICMP 223.5.5.5 failed; the direct path to AliDNS is down.' <<<"${summary}" ||
+    fail "a failed AliDNS ping was not diagnosed as FAIL"
+map_set ICMP_RESULT_NAMES ICMP_RESULT_VALUES 223.5.5.5 pass
+summary="$(print_summary)"
+grep -Fq 'PASS:' <<<"${summary}" || fail "a clean AliDNS ping did not restore PASS"
+
 # Name lookups run under a wall-clock budget, with and without timeout(1).
 [[ "$(run_with_timeout 5 echo fast)" == 'fast' ]] || fail "run_with_timeout lost command output"
 if run_with_timeout 1 sleep 5 >/dev/null 2>&1; then
@@ -152,6 +176,8 @@ ip() {
 direct_ping_output="$(probe_direct_ping 8.8.8.8)" || true
 grep -Fq '  Route: 8.8.8.8 via 192.168.77.1 dev eth0 src 192.168.77.10' <<<"${direct_ping_output}" ||
     fail "a failed direct ping did not report the route it left through"
+[[ "$(map_get ICMP_RESULT_NAMES ICMP_RESULT_VALUES 8.8.8.8)" == fail ]] ||
+    fail "a failed direct ping was not recorded"
 unset -f ip
 
 # shellcheck disable=SC2329
