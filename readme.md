@@ -93,6 +93,8 @@ prefset/
 
 | 文件 | 说明 |
 |---|---|
+| `fwh.ps1` | `fwh`（Find Where）：按别名 → 函数 → Cmdlet → 脚本 → exe 的顺序追溯命令来源，跟随符号链接，支持 `-All` / `-Full` / `-Source`；在 `$PROFILE` 里 dot-source 后使用 |
+| `tests/fwh-selftest.ps1` | `fwh` 自测：临时造出别名链、函数、脚本、可执行文件和符号链接，逐项断言输出 |
 | `Watch-FocusChange.ps1` | 通过 `SetWinEventHook` 监控 Windows 前台窗口切换，输出进程、PID、标题和程序路径 |
 
 ---
