@@ -295,12 +295,19 @@ COLOR_ENABLED=true
 pgrep() { return 0; }
 # shellcheck disable=SC2329
 systemctl() {
+    if [[ "$1" == 'show' && "$*" == *'--property=LoadState --value'* ]]; then
+        case "$2" in
+            sing-box.service | honk.service | honk-core.service | dae.service | mihomo.service) echo loaded ;;
+            *) echo not-found ;;
+        esac
+        return 0
+    fi
     [[ "$1" == 'show' ]] || return 0
     case "$2" in
         sing-box.service)
             echo '{ path=/usr/bin/sing-box ; argv[]=/usr/bin/sing-box run -D /run/sing-box -c /run/sing-box/config.json ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }'
             ;;
-        honk-core.service)
+        honk.service | honk-core.service)
             echo '{ path=/usr/bin/honk-core ; argv[]=/usr/bin/honk-core --disable-timestamp --config /run/honk/config.dae ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }'
             ;;
         *)
@@ -381,6 +388,27 @@ grep -Fq 'Authorization: Bearer tok3n' "${request_log}" ||
 unset -f curl
 rm -f "${request_log}"
 
+# honk-core.service stays supported on hosts that were not renamed yet.
+# shellcheck disable=SC2329
+pgrep() { return 0; }
+# shellcheck disable=SC2329
+systemctl() {
+    if [[ "$1" == 'show' && "$*" == *'--property=LoadState --value'* ]]; then
+        [[ "$2" == 'honk-core.service' ]] && echo loaded || echo not-found
+        return 0
+    fi
+    [[ "$1" == 'show' ]] || return 0
+    echo '{ path=/usr/bin/honk-core ; argv[]=/usr/bin/honk-core --config /run/honk/config.dae ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }'
+}
+# shellcheck disable=SC2329
+read_config_file() { printf 'global {\n    tproxy_port: 12346\n}\n'; }
+# shellcheck disable=SC2329
+curl() { printf '{"mode":"Rule"}'; }
+legacy_honk="$(inspect_honk_core)"
+grep -Fq '── honk-core ──' <<<"${legacy_honk}" || fail "honk-core.service is no longer recognised"
+grep -Fq 'Inbound: tag tproxy-port | type tproxy | listen 0.0.0.0 | port 12346' <<<"${legacy_honk}" || fail "honk-core.service lost its inbound line"
+unset -f pgrep systemctl read_config_file curl
+
 # When no sing-box config is readable, the first candidate path is reported.
 # shellcheck disable=SC2329
 pgrep() { return 0; }
@@ -446,10 +474,17 @@ EOF
 cat >"${MOCK_BIN}/systemctl" <<'EOF'
 #!/usr/bin/env bash
 echo "systemctl $*" >>"${DIAG_TEST_CALLS}"
+if [[ "$1" == 'show' && "$*" == *'--property=LoadState --value'* ]]; then
+    case "$2" in
+        sing-box.service | honk.service | honk-core.service | dae.service | mihomo.service) echo loaded ;;
+        *) echo not-found ;;
+    esac
+    exit 0
+fi
 if [[ "$1" == 'show' ]]; then
     if [[ "$2" == 'sing-box.service' ]]; then
         echo '{ path=/usr/bin/sing-box ; argv[]=/usr/bin/sing-box run -D /run/sing-box -c /run/sing-box/config.json ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }'
-    elif [[ "$2" == 'honk-core.service' ]]; then
+    elif [[ "$2" == 'honk.service' || "$2" == 'honk-core.service' ]]; then
         echo '{ path=/usr/bin/honk-core ; argv[]=/usr/bin/honk-core --disable-timestamp --config /run/honk/config.dae ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }'
     else
         echo '{ path=/usr/bin/dae ; argv[]=/usr/bin/dae run --disable-timestamp -c /run/dae/config.dae ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }'
@@ -515,8 +550,9 @@ systemctl show dae.service --property=ExecStart --value
 sudo -n true
 sudo -n cat /run/dae/config.dae
 pgrep -x honk-core
-systemctl status --no-pager --full --lines=0 honk-core.service
-systemctl show honk-core.service --property=ExecStart --value
+systemctl show honk.service --property=LoadState --value
+systemctl status --no-pager --full --lines=0 honk.service
+systemctl show honk.service --property=ExecStart --value
 sudo -n true
 sudo -n cat /run/honk/config.dae
 curl --noproxy * --silent --connect-timeout 1 --max-time 2 http://127.0.0.1:9090/configs
@@ -541,7 +577,7 @@ grep -Fq 'Active: active (running)' "${TEST_ROOT}/output" || fail "sing-box stat
 grep -Fq 'Inbound: tag mixed-in | type mixed | listen :: | port 2334' "${TEST_ROOT}/output" || fail "sing-box inbound port was not printed"
 grep -Fq '── dae ──' "${TEST_ROOT}/output" || fail "dae status section was not printed"
 grep -Fq 'Inbound: tag tproxy-port | type tproxy | listen 0.0.0.0 | port 12345' "${TEST_ROOT}/output" || fail "dae inbound port was not printed"
-grep -Fq '── honk-core ──' "${TEST_ROOT}/output" || fail "honk-core status section was not printed"
+grep -Fq '── honk ──' "${TEST_ROOT}/output" || fail "honk status section was not printed"
 grep -Fq 'Inbound: tag tproxy-port | type tproxy | listen 0.0.0.0 | port 12346' "${TEST_ROOT}/output" || fail "honk-core inbound port was not printed"
 grep -Fq 'Mode: Rule' "${TEST_ROOT}/output" || fail "honk-core mode was not printed"
 grep -Fq '── mihomo ──' "${TEST_ROOT}/output" || fail "mihomo status section was not printed"

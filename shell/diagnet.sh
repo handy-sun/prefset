@@ -17,6 +17,8 @@ DIRECT_DNS_SERVERS=(223.5.5.5 8.8.8.8)
 # AliDNS gates the overall diagnosis: proxied traffic still working does not
 # excuse a direct path that cannot reach a domestic resolver.
 REQUIRED_ICMP_TARGET="223.5.5.5"
+# honk-core.service was renamed to honk.service; accept whichever unit exists.
+HONK_UNITS=(honk.service honk-core.service)
 DIRECT_PING_COUNT=4
 DIRECT_PING_SIZE=1400
 HTTPS_RESULT_NAMES=()
@@ -56,8 +58,9 @@ Proxy config paths checked:
   sing-box: the -c argument of sing-box.service ExecStart,
             /run/sing-box/config.json and /etc/sing-box/config.json as fallbacks
   dae: the -c argument of dae.service ExecStart, /etc/dae/config.dae as fallback
-  honk-core: the --config argument of honk-core.service ExecStart, /etc/honk/honk-config.dae as fallback
-             (mode comes from its clash_api controller, 127.0.0.1:9090 when the config is unreadable)
+  honk: the --config argument of honk.service or honk-core.service ExecStart,
+        /etc/honk/honk-config.dae as fallback
+        (mode comes from its clash_api controller, 127.0.0.1:9090 when the config is unreadable)
   mihomo: /run/mihomo/config.yaml, /etc/mihomo/config.yaml, /var/lib/mihomo/config.yaml
 EOF
 }
@@ -1153,24 +1156,48 @@ print_honk_mode() {
     printf 'Mode: unavailable (%s did not answer).\n' "$(important_value "${controller}")"
 }
 
+# honk-core.service was renamed to honk.service: prefer the unit systemd knows,
+# and guess from the process name when systemd cannot tell.
+find_honk_unit() {
+    local unit
+
+    if have_command systemctl; then
+        for unit in "${HONK_UNITS[@]}"; do
+            if [[ "$(systemctl show "${unit}" --property=LoadState --value 2>/dev/null)" == loaded ]]; then
+                printf '%s\n' "${unit}"
+                return 0
+            fi
+        done
+    fi
+
+    if pgrep -x honk-core >/dev/null 2>&1; then
+        printf '%s\n' 'honk-core.service'
+    else
+        printf '%s\n' 'honk.service'
+    fi
+}
+
 inspect_honk_core() {
     local config_path="/etc/honk/honk-config.dae"
+    local unit_name
     local unit_config_path
     local config_summary
     local tproxy_port
 
-    if ! pgrep -x honk-core >/dev/null 2>&1; then
+    if ! pgrep -x honk-core >/dev/null 2>&1 && ! pgrep -x honk >/dev/null 2>&1; then
         return 0
     fi
 
-    print_section "honk-core"
+    unit_name="$(find_honk_unit)"
+
+    print_section "${unit_name%.service}"
     if have_command systemctl; then
-        print_service_status honk-core.service
+        print_service_status "${unit_name}"
     else
         printf 'Service status: unavailable (systemctl is not installed).\n'
     fi
 
-    if unit_config_path="$(service_config_path honk-core.service)"; then
+    if unit_config_path="$(service_config_path "${unit_name}")"; then
         config_path="${unit_config_path}"
     fi
 
