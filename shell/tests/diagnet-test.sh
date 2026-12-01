@@ -113,6 +113,15 @@ map_set ICMP_RESULT_NAMES ICMP_RESULT_VALUES 223.5.5.5 pass
 summary="$(print_summary)"
 grep -Fq 'PASS:' <<<"${summary}" || fail "a clean AliDNS ping did not restore PASS"
 
+# Poisoned DNS answers fail the diagnosis even when every path works.
+DNS_POISON_TARGETS=(www.google.com)
+summary="$(print_summary)"
+grep -Fq 'FAIL: DNS answers look poisoned for www.google.com' <<<"${summary}" ||
+    fail "poisoned DNS answers were not diagnosed as FAIL"
+DNS_POISON_TARGETS=()
+summary="$(print_summary)"
+grep -Fq 'PASS:' <<<"${summary}" || fail "clearing the poisoned targets did not restore PASS"
+
 # Name lookups run under a wall-clock budget, with and without timeout(1).
 [[ "$(run_with_timeout 5 echo fast)" == 'fast' ]] || fail "run_with_timeout lost command output"
 if run_with_timeout 1 sleep 5 >/dev/null 2>&1; then
@@ -198,6 +207,62 @@ have_command() {
     command -v "$1" >/dev/null 2>&1
 }
 unset -f ping
+
+# A failed direct probe is retried over DoH, so a poisoned answer is not
+# reported as a dead path.
+# shellcheck disable=SC2329
+curl() {
+    case "$*" in
+        *--doh-url*) printf '\n200\t192.0.2.10\t0.010000\t0.020000'; return 0 ;;
+    esac
+    printf 'curl: (28) Connection timed out after 4000 milliseconds'
+    return 28
+}
+HTTPS_RESULT_NAMES=()
+HTTPS_RESULT_VALUES=()
+DNS_POISON_TARGETS=()
+# probe_https records results for later probes, so it must run in this shell
+# rather than in a command substitution.
+doh_log="$(mktemp)"
+probe_https eth0 www.google.com >"${doh_log}"
+grep -Fq 'WARN: eth0 HTTPS www.google.com: resolver answer unusable; the path works over DoH' "${doh_log}" ||
+    fail "a DoH-only success was not reported as a resolver problem"
+rm -f "${doh_log}"
+[[ "$(map_get HTTPS_RESULT_NAMES HTTPS_RESULT_VALUES eth0)" == dns ]] ||
+    fail "a DoH-only success did not record the dns state"
+[[ "${DNS_POISON_TARGETS[0]}" == "www.google.com" ]] ||
+    fail "a DoH-only success did not record the poisoned target"
+
+# A recorded failure is not cleared by a later DoH success.
+map_set HTTPS_RESULT_NAMES HTTPS_RESULT_VALUES eth0 fail
+probe_https eth0 www.google.com >/dev/null
+[[ "$(map_get HTTPS_RESULT_NAMES HTTPS_RESULT_VALUES eth0)" == fail ]] ||
+    fail "a DoH success overrode a recorded failure"
+
+# Failing both directly and over DoH is a real path failure.
+# shellcheck disable=SC2329
+curl() { printf 'curl: (28) Connection timed out'; return 28; }
+HTTPS_RESULT_NAMES=()
+HTTPS_RESULT_VALUES=()
+DNS_POISON_TARGETS=()
+doh_log="$(mktemp)"
+probe_https eth0 www.google.com >"${doh_log}" || true
+grep -Fq 'FAIL: eth0 HTTPS www.google.com:' "${doh_log}" ||
+    fail "a probe failing directly and over DoH was not reported as FAIL"
+rm -f "${doh_log}"
+[[ "$(map_get HTTPS_RESULT_NAMES HTTPS_RESULT_VALUES eth0)" == fail ]] ||
+    fail "a probe that failed twice did not record fail"
+unset -f curl
+
+# resolve_via_doh keeps the A records and drops duplicates.
+# shellcheck disable=SC2329
+curl() {
+    printf '{"Status":0,"Answer":[{"name":"a.","type":1,"data":"192.0.2.7"},{"name":"a.","type":1,"data":"192.0.2.8"},{"name":"a.","type":1,"data":"192.0.2.7"}]}'
+}
+[[ "$(resolve_via_doh www.example.com)" == '192.0.2.7,192.0.2.8' ]] ||
+    fail "resolve_via_doh did not parse the JSON answers"
+unset -f curl
+
 
 # Called indirectly by inspect_sing_box.
 # shellcheck disable=SC2329

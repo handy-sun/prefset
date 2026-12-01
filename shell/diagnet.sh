@@ -19,6 +19,10 @@ DIRECT_DNS_SERVERS=(223.5.5.5 8.8.8.8)
 REQUIRED_ICMP_TARGET="223.5.5.5"
 # honk-core.service was renamed to honk.service; accept whichever unit exists.
 HONK_UNITS=(honk.service honk-core.service)
+# A failed HTTPS probe is retried over DoH: a poisoned resolver answer looks
+# exactly like a dead path otherwise.
+DOH_URL="https://1.1.1.1/dns-query"
+DNS_POISON_TARGETS=()
 DIRECT_PING_COUNT=4
 DIRECT_PING_SIZE=1400
 HTTPS_RESULT_NAMES=()
@@ -53,6 +57,10 @@ Required programs:
 Optional programs:
   sudo (read root-owned proxy configs),
   systemctl, nmcli, ethtool (platform-specific extra details)
+
+A failed HTTPS probe is retried once through DoH (https://1.1.1.1/dns-query),
+so a poisoned resolver answer is reported as such instead of as a dead path;
+--verbose prints both answers behind that verdict.
 
 Proxy config paths checked:
   sing-box: the -c argument of sing-box.service ExecStart,
@@ -606,6 +614,50 @@ print_interface_details() {
     fi
 }
 
+# Ask the DoH endpoint for A records; used only to judge the system answer.
+resolve_via_doh() {
+    local target="$1"
+    local payload
+
+    payload="$(curl \
+        --noproxy '*' \
+        --ipv4 \
+        --silent \
+        --show-error \
+        --max-time "${DNS_TIMEOUT}" \
+        --header 'accept: application/dns-json' \
+        "${DOH_URL}?name=${target}&type=A" 2>/dev/null)" || return 0
+
+    printf '%s\n' "${payload}" | tr ',' '\n' |
+        sed -n 's/.*"data"[[:space:]]*:[[:space:]]*"\([0-9][0-9.]*\)".*/\1/p' |
+        sort -u | paste -sd, -
+}
+
+# What the system resolver returns, comma separated (used for the evidence
+# line when a probe only works over DoH).
+system_addresses() {
+    local target="$1"
+    local output
+
+    if [[ "${PLATFORM}" == Darwin ]]; then
+        output="$(run_with_timeout "${DNS_TIMEOUT}" dscacheutil -q host -a name "${target}" 2>/dev/null)" || return 0
+        awk '$1 == "ip_address:" && $2 ~ /^[0-9.]+$/ {print $2}' <<<"${output}" | sort -u | paste -sd, -
+    else
+        output="$(run_with_timeout "${DNS_TIMEOUT}" getent ahostsv4 "${target}" 2>/dev/null)" || return 0
+        awk '{print $1}' <<<"${output}" | sort -u | paste -sd, -
+    fi
+}
+
+note_dns_poison() {
+    local target="$1"
+    local existing
+
+    for existing in "${DNS_POISON_TARGETS[@]}"; do
+        [[ "${existing}" == "${target}" ]] && return 0
+    done
+    DNS_POISON_TARGETS+=("${target}")
+}
+
 probe_dns() {
     local target="$1"
     local output
@@ -718,16 +770,15 @@ seconds_to_ms() {
     LC_ALL=C awk -v seconds="$1" 'BEGIN {printf "%d", seconds * 1000}'
 }
 
-probe_https() {
+# One HTTPS attempt. curl prints any error text, then a tab-separated line
+# with status, local address and timings.
+https_probe() {
     local interface_name="$1"
     local target="$2"
-    local output
-    local stats
-    local error_text
-    local code local_ip connect_seconds tls_seconds
-    local max_time=$((TIMEOUT + 3))
+    local max_time="$3"
+    shift 3
 
-    if output="$(curl \
+    curl \
         --noproxy '*' \
         --ipv4 \
         --interface "${interface_name}" \
@@ -737,7 +788,20 @@ probe_https() {
         --connect-timeout "${TIMEOUT}" \
         --max-time "${max_time}" \
         --write-out '\n%{http_code}\t%{local_ip}\t%{time_connect}\t%{time_appconnect}' \
-        "https://${target}/" 2>&1)"; then
+        "$@" \
+        "https://${target}/" 2>&1
+}
+
+probe_https() {
+    local interface_name="$1"
+    local target="$2"
+    local output
+    local stats
+    local error_text
+    local code local_ip connect_seconds tls_seconds
+    local max_time=$((TIMEOUT + 3))
+
+    if output="$(https_probe "${interface_name}" "${target}" "${max_time}")"; then
         stats="${output##*$'\n'}"
         IFS=$'\t' read -r code local_ip connect_seconds tls_seconds <<<"${stats}"
         if [[ "$(map_get HTTPS_RESULT_NAMES HTTPS_RESULT_VALUES "${interface_name}" || true)" != fail ]]; then
@@ -745,6 +809,23 @@ probe_https() {
         fi
         record_result PASS "$(important_value "${interface_name}") HTTPS ${target}: HTTP ${code}, local ${local_ip}, connect $(seconds_to_ms "${connect_seconds}")ms, TLS $(seconds_to_ms "${tls_seconds}")ms."
         verbose_printf '  HTTPS detail: %s\n' "${stats}"
+        return 0
+    fi
+
+    # The plain probe failed. Retry through DoH: a poisoned resolver answer is
+    # indistinguishable from a dead path otherwise.
+    if output="$(https_probe "${interface_name}" "${target}" "${max_time}" --doh-url "${DOH_URL}")"; then
+        stats="${output##*$'\n'}"
+        IFS=$'\t' read -r code local_ip connect_seconds tls_seconds <<<"${stats}"
+        if [[ "$(map_get HTTPS_RESULT_NAMES HTTPS_RESULT_VALUES "${interface_name}" || true)" != fail ]]; then
+            map_set HTTPS_RESULT_NAMES HTTPS_RESULT_VALUES "${interface_name}" dns
+        fi
+        note_dns_poison "${target}"
+        record_result WARN "$(important_value "${interface_name}") HTTPS ${target}: resolver answer unusable; the path works over DoH (HTTP ${code}, local ${local_ip}, connect $(seconds_to_ms "${connect_seconds}")ms, TLS $(seconds_to_ms "${tls_seconds}")ms)."
+        if [[ "${VERBOSE}" == true ]]; then
+            verbose_printf '  Resolver: %s\n  DoH: %s\n' "$(system_addresses "${target}")" "$(resolve_via_doh "${target}")"
+        fi
+        verbose_printf '  HTTPS detail (DoH): %s\n' "${stats}"
         return 0
     fi
 
@@ -1331,6 +1412,13 @@ print_summary() {
         printf '%s: ICMP %s failed; the direct path to AliDNS is down.\n' \
             "$(status_label FAIL)" \
             "$(important_value "${REQUIRED_ICMP_TARGET}")"
+        return 0
+    fi
+
+    if ((${#DNS_POISON_TARGETS[@]} > 0)); then
+        printf '%s: DNS answers look poisoned for %s; the resolver cannot be trusted.\n' \
+            "$(status_label FAIL)" \
+            "$(important_value "${DNS_POISON_TARGETS[*]}")"
         return 0
     fi
 
