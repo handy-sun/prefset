@@ -1369,11 +1369,11 @@ inspect_mihomo() {
 print_summary() {
     local winner
     local winner_interface=""
-    local alternative
     local interface_name
     local icmp_result
     local tested_count=0
     local passed_count=0
+    local dns_count=0
     local failed_count=0
 
     print_section "Diagnosis"
@@ -1381,32 +1381,15 @@ print_summary() {
     icmp_result="$(map_get ICMP_RESULT_NAMES ICMP_RESULT_VALUES "${REQUIRED_ICMP_TARGET}" || true)"
     winner="$(find_winning_route || true)"
     [[ -z "${winner}" ]] || winner_interface="$(route_device "${winner}")"
-    if [[ -n "${winner_interface}" && "$(map_get HTTPS_RESULT_NAMES HTTPS_RESULT_VALUES "${winner_interface}" || true)" == fail ]]; then
-        for alternative in "${INTERFACES[@]}"; do
-            if [[ "$(map_get HTTPS_RESULT_NAMES HTTPS_RESULT_VALUES "${alternative}" || true)" == pass ]]; then
-                printf '%s: Default route %s fails; %s works.\n' \
-                    "$(status_label FAIL)" \
-                    "$(important_value "${winner_interface}")" \
-                    "$(important_value "${alternative}")"
-                printf 'Next: check cable, switch port, VLAN, DHCP, or gateway policy for %s.\n' \
-                    "$(important_value "${winner_interface}")"
-                verbose_printf 'Impact: software bound to the auto-detected default interface can lose connectivity.\n'
-                return 0
-            fi
-        done
-    fi
 
     for interface_name in "${INTERFACES[@]}"; do
         local result
         result="$(map_get HTTPS_RESULT_NAMES HTTPS_RESULT_VALUES "${interface_name}" || true)"
-        if [[ -n "${result}" ]]; then
-            ((tested_count += 1))
-        fi
-        if [[ "${result}" == pass ]]; then
-            ((passed_count += 1))
-        elif [[ "${result}" == fail ]]; then
-            ((failed_count += 1))
-        fi
+        case "${result}" in
+            pass) ((tested_count += 1)); ((passed_count += 1)) ;;
+            dns) ((tested_count += 1)); ((dns_count += 1)) ;;
+            fail) ((tested_count += 1)); ((failed_count += 1)) ;;
+        esac
     done
     if [[ "${icmp_result}" == fail ]]; then
         printf '%s: ICMP %s failed; the direct path to AliDNS is down.\n' \
@@ -1415,16 +1398,17 @@ print_summary() {
         return 0
     fi
 
-    if ((${#DNS_POISON_TARGETS[@]} > 0)); then
-        printf '%s: DNS answers look poisoned for %s; the resolver cannot be trusted.\n' \
-            "$(status_label FAIL)" \
-            "$(important_value "${DNS_POISON_TARGETS[*]}")"
-        return 0
-    fi
-
-    # One interface whose four sites all answered is enough to call the host
-    # online; the failures stay visible on their own lines above.
+    # One interface without errors is enough: what matters is whether any path
+    # works. The broken ones stay visible on their own lines above.
     if ((passed_count > 0)); then
+        if [[ -n "${winner_interface}" && "$(map_get HTTPS_RESULT_NAMES HTTPS_RESULT_VALUES "${winner_interface}" || true)" == fail ]]; then
+            printf '%s: Default route %s fails; another interface works.\n' \
+                "$(status_label WARN)" \
+                "$(important_value "${winner_interface}")"
+            printf 'Next: check cable, switch port, VLAN, DHCP, or gateway policy for %s.\n' \
+                "$(important_value "${winner_interface}")"
+            verbose_printf 'Impact: software bound to the auto-detected default interface can lose connectivity.\n'
+        fi
         printf '%s: %s of %s tested interface path(s) work.\n' \
             "$(status_label PASS)" "${passed_count}" "${tested_count}"
         verbose_printf 'Automatic interface selection still follows the lowest route metric.\n'
@@ -1433,6 +1417,10 @@ print_summary() {
 
     if ((failed_count > 0)); then
         printf '%s: One or more interface paths failed; review the lines above.\n' "$(status_label FAIL)"
+    elif ((dns_count > 0)); then
+        printf '%s: DNS answers look poisoned for %s; no tested interface resolved cleanly.\n' \
+            "$(status_label FAIL)" \
+            "$(important_value "${DNS_POISON_TARGETS[*]}")"
     else
         printf '%s: Review the WARN lines above.\n' "$(status_label WARN)"
     fi

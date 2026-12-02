@@ -89,14 +89,29 @@ map_set HTTPS_RESULT_NAMES HTTPS_RESULT_VALUES eth0 fail
 summary="$(print_summary)"
 grep -Fq 'FAIL:' <<<"${summary}" || fail "failed HTTPS path is not diagnosed as FAIL"
 
-# One fully working interface carries the diagnosis when another is dead.
+# One interface without errors carries the run; the dead one stays visible.
 INTERFACES=(eth0 wlan0)
 map_set HTTPS_RESULT_NAMES HTTPS_RESULT_VALUES eth0 pass
 map_set HTTPS_RESULT_NAMES HTTPS_RESULT_VALUES wlan0 fail
 summary="$(print_summary)"
 grep -Fq 'PASS: 1 of 2 tested interface path(s) work.' <<<"${summary}" ||
-    fail "a working interface did not carry the diagnosis"
+    fail "a working interface did not carry the run"
+
+# Two healthy interfaces both count.
+map_set HTTPS_RESULT_NAMES HTTPS_RESULT_VALUES wlan0 pass
+summary="$(print_summary)"
+grep -Fq 'PASS: 2 of 2 tested interface path(s) work.' <<<"${summary}" ||
+    fail "two working interfaces did not both count"
+
+# A broken default route is called out, but a working interface still passes.
+map_set HTTPS_RESULT_NAMES HTTPS_RESULT_VALUES eth0 fail
+summary="$(print_summary)"
+grep -Fq 'WARN: Default route eth0 fails; another interface works.' <<<"${summary}" ||
+    fail "a broken default route was not called out"
+grep -Fq 'PASS: 1 of 2 tested interface path(s) work.' <<<"${summary}" ||
+    fail "a broken default route overrode the working interface"
 INTERFACES=(eth0)
+map_set HTTPS_RESULT_NAMES HTTPS_RESULT_VALUES eth0 pass
 
 # A failed AliDNS ping fails the diagnosis on its own; Google DNS does not gate.
 ICMP_RESULT_NAMES=()
@@ -113,14 +128,16 @@ map_set ICMP_RESULT_NAMES ICMP_RESULT_VALUES 223.5.5.5 pass
 summary="$(print_summary)"
 grep -Fq 'PASS:' <<<"${summary}" || fail "a clean AliDNS ping did not restore PASS"
 
-# Poisoned DNS answers fail the diagnosis even when every path works.
+# Poisoned DNS only fails the run when no interface resolved cleanly.
 DNS_POISON_TARGETS=(www.google.com)
 summary="$(print_summary)"
-grep -Fq 'FAIL: DNS answers look poisoned for www.google.com' <<<"${summary}" ||
-    fail "poisoned DNS answers were not diagnosed as FAIL"
-DNS_POISON_TARGETS=()
+grep -Fq 'PASS:' <<<"${summary}" || fail "a clean interface should carry poisoned DNS"
+map_set HTTPS_RESULT_NAMES HTTPS_RESULT_VALUES eth0 dns
 summary="$(print_summary)"
-grep -Fq 'PASS:' <<<"${summary}" || fail "clearing the poisoned targets did not restore PASS"
+grep -Fq 'FAIL: DNS answers look poisoned for www.google.com' <<<"${summary}" ||
+    fail "poisoned DNS answers were not diagnosed without a clean interface"
+DNS_POISON_TARGETS=()
+map_set HTTPS_RESULT_NAMES HTTPS_RESULT_VALUES eth0 pass
 
 # Name lookups run under a wall-clock budget, with and without timeout(1).
 [[ "$(run_with_timeout 5 echo fast)" == 'fast' ]] || fail "run_with_timeout lost command output"
