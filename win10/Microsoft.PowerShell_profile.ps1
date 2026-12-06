@@ -436,3 +436,10 @@ function genWinRealSb {
 }
 
 # try { $null = gcm pshazz -ea stop; pshazz init 'default' } catch { }
+
+## ------------------------------- fwh (Find Where) -------------------------------
+# win10/lnsf-profile.ps1 会把 pwsh/fwh.ps1 软链接到本 Profile 所在目录
+$fwhScript = Join-Path $PSScriptRoot 'fwh.ps1'
+if (Test-Path -LiteralPath $fwhScript) {
+    . $fwhScript
+}

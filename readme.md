@@ -93,7 +93,7 @@ prefset/
 
 | 文件 | 说明 |
 |---|---|
-| `fwh.ps1` | `fwh`（Find Where）：按别名 → 函数 → Cmdlet → 脚本 → exe 的顺序追溯命令来源，跟随符号链接，支持 `-All` / `-Full` / `-Source`；在 `$PROFILE` 里 dot-source 后使用 |
+| `fwh.ps1` | `fwh`（Find Where）：按别名 → 函数 → Cmdlet → 脚本 → exe 的顺序追溯命令来源，跟随符号链接，支持 `-All` / `-Full` / `-Source`；由 `win10/lnsf-profile.ps1` 软链接到 `$PROFILE` 所在目录，再由 `$PROFILE` dot-source |
 | `tests/fwh-selftest.ps1` | `fwh` 自测：临时造出别名链、函数、脚本、可执行文件和符号链接，逐项断言输出 |
 | `Watch-FocusChange.ps1` | 通过 `SetWinEventHook` 监控 Windows 前台窗口切换，输出进程、PID、标题和程序路径 |
 
@@ -205,7 +205,7 @@ prefset/
 | `Microsoft.PowerShell_profile.ps1` | PowerShell 配置：oh-my-posh、PSReadLine、zoxide、Git 快捷函数、PATH 与系统代理工具 |
 | `init.ps1` | 创建 Profile，并安装 PSReadLine、posh-git 和 oh-my-posh 的 PowerShell 初始化脚本 |
 | `win10\scoop-winget.md` | scoop 和 winget 这两个包管理器的包列表归档以及一些命令 |
-| `lnsf-profile.ps1` | 将当前用户 PowerShell Profile 创建为仓库配置的符号链接 |
+| `lnsf-profile.ps1` | 将当前用户 PowerShell Profile 和 `fwh.ps1` 创建为仓库配置的符号链接 |
 | `DualSysTimeSync.reg` | 让 Windows 使用 UTC 硬件时钟，修复 Windows/Linux 双系统时间偏移 |
 | `chocolatey.config` | Chocolatey 软件源、功能开关和超时等完整导出配置 |
 | `handydeMac-mini.local.sgc` | Synergy/Deskflow 类键鼠共享配置：Mac 与 Windows 屏幕布局及修饰键映射 |
