@@ -420,7 +420,7 @@ function md5sum {
     Get-FileHash @args -Algorithm MD5
 }
 
-$sbSubs = "http://fngo.local:3001/c53248f264d9997/download/collection/main?target=URI"
+$sbSubs = "http://fngo:3001/c53248f264d9997/download/collection/main?target=URI"
 $sbPolicy = "@🌐Proxy@⚡UrlTest-~^(?!.*(kooya|流量|套餐|重置)).*$@💬AI@🚀LowLatency@🎮Steam"
 
 function genWinTunSb {
